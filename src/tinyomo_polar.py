@@ -579,7 +579,7 @@ class Objective(object):
 
 def write_objective(Obj, output_path):
 	print('Writing objective of the LP problem...')
-	objective_filename = os.path.join(output_path, "objective.txt")
+	objective_filename = os.path.join(output_path, "objective_polar.txt")
 	objective_file = open(objective_filename,"w")
 	objective_file.write("\\* ITOM_tinyomo *\\")
 	objective_file.write("\n\n")
@@ -605,12 +605,12 @@ def write_objective(Obj, output_path):
 
 def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False):
 	print('Writing constraints of the LP problem...')
-	constraints_filename = os.path.join(ConsGroup.output_path, "constraints.txt")
+	constraints_filename = os.path.join(ConsGroup.output_path, "constraints_polar.txt")
 	constraints_file = open(constraints_filename,"w")
 	constraints_file.write("\ns.t.\n\n")
 
 	if shadow:
-		shadow_filename = os.path.join(ConsGroup.output_path, "constraints_detailed.txt")
+		shadow_filename = os.path.join(ConsGroup.output_path, "constraints_detailed_polar.txt")
 		shadow_file = open(shadow_filename,"w")
 		shadow_file.write("c.tinyomo,c.name,index\n")
 
@@ -684,10 +684,10 @@ def write_bounds(VarsGroup):
 	return None
 
 def write_lp(output_path, keep_files=False):
-	objective_filename = os.path.join(output_path, "objective.txt")
-	constraints_filename = os.path.join(output_path, "constraints.txt")
-	bounds_filename = os.path.join(output_path, "bounds.txt")
-	lp_filename = os.path.join(output_path, "problem.lp")
+	objective_filename = os.path.join(output_path, "objective_polar.txt")
+	constraints_filename = os.path.join(output_path, "constraints_polar.txt")
+	bounds_filename = os.path.join(output_path, "bounds_polar.txt")
+	lp_filename = os.path.join(output_path, "problem_polar.lp")
 
 	os.system("cat {} {} {} > {}".format(objective_filename, constraints_filename, bounds_filename, lp_filename))
 	if not keep_files:
