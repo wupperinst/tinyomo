@@ -17,6 +17,9 @@ import pandas as pd
 import numpy as np
 from functools import reduce
 
+import tempfile
+import multiprocessing as mp
+
 ###############################################################################
 
 # Private functions for multiprocessing
@@ -44,6 +47,61 @@ def _build_param_worker(args_tuple):
         param_obj.sets[1] = sets_group.all_sets['LOCATION_2']
         
     return param_name, param_obj
+
+
+def _write_constraint_chunk(args_chunk):
+    """
+    Worker task that evaluates a list of (constraint_obj, position, set_index) 
+    tuples and writes the resulting LP lines into a temp file.
+    """
+    chunk_id, work_items, shadow, temp_dir = args_chunk
+
+    temp_lp_path = os.path.join(temp_dir, f"temp_cons_{chunk_id}.txt")
+    temp_shadow_path = os.path.join(temp_dir, f"temp_shadow_{chunk_id}.txt") if shadow else None
+
+    with open(temp_lp_path, "w") as f_lp:
+        f_shadow = open(temp_shadow_path, "w") if shadow else None
+
+        # Track local variable usage in this worker
+        local_relevant_vars = set()
+
+        for c, position, set_index in work_items:
+            cons_data = c.rule(*set_index)
+            if cons_data is None:
+                continue
+
+            sense_str = "e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l")
+
+            # Write constraint header
+            f_lp.write(f"c_{sense_str}_c{position}_:\n")
+
+            if shadow and f_shadow:
+                f_shadow.write(f"c_{sense_str}_c{position}_,{c.name},{';'.join([str(s) for s in set_index])}\n")
+
+            # Write LHS coefficients
+            for pair in cons_data['lhs']:
+                coeff = pair[0]
+                var_index = pair[1]
+
+                if isinstance(var_index, list):
+                    local_relevant_vars.update(var_index)
+                    if isinstance(coeff, list):
+                        for i in range(len(coeff)):
+                            f_lp.write(f"{'+' if coeff[i] >= 0 else ''}{coeff[i]} x{var_index[i]}\n")
+                    else:
+                        for single_var_index in var_index:
+                            f_lp.write(f"{'+' if coeff >= 0 else ''}{coeff} x{single_var_index}\n")
+                else:
+                    local_relevant_vars.add(var_index)
+                    f_lp.write(f"{'+' if coeff >= 0 else ''}{coeff} x{var_index}\n")
+
+            # Write RHS and sense
+            f_lp.write(f"{'=' if cons_data['sense'] == '==' else cons_data['sense']} {cons_data['rhs']}\n\n")
+
+        if f_shadow:
+            f_shadow.close()
+
+    return temp_lp_path, temp_shadow_path, local_relevant_vars
 
 ###############################################################################
 
@@ -937,7 +995,7 @@ def write_objective(Obj, output_path):
 			Instance of the Objective class
 	'''
 	print('Writing objective of the LP problem...')
-	objective_filename = os.path.join(output_path, "objective.txt")
+	objective_filename = os.path.join(output_path, "objective_para.txt")
 	objective_file = open(objective_filename,"w")
 	objective_file.write("\\* ITOM_tinyomo *\\")
 	objective_file.write("\n\n")
@@ -977,105 +1035,169 @@ def write_objective(Obj, output_path):
 
 	return None
 
-def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False):
-	'''
-	Writes the constraints of the model.
+def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False, num_processes=None):
+    '''
+    Parallelized writing of LP constraints.
+    '''
+    print('Writing constraints of the LP problem in parallel...')
+    tc0 = time()
 
-	Arguments:
-		ConsGroup: Constraints object
-			Instance of the Constraints class
-		VarsGroup: Variables object
-			Instance of the Variables class
-		SingleCons [optional]: Constraint Object
-			Instance of a single Constraint object.
-			Can be used for testing/debugging to write out only one constraint.
-	'''
-	print('Writing constraints of the LP problem...')
-	constraints_filename = os.path.join(ConsGroup.output_path, "constraints.txt")
-	constraints_file = open(constraints_filename,"w")
-	constraints_file.write("\ns.t.\n\n")
+    if num_processes is None:
+        num_processes = mp.cpu_count()
 
-	# For retrieving shadow prices
-	if shadow:
-		shadow_filename = os.path.join(ConsGroup.output_path, "constraints_detailed.txt")
-		shadow_file = open(shadow_filename,"w")
-		shadow_file.write("c.tinyomo,c.name,index\n")
+    constraints = [SingleCons] if SingleCons is not None else ConsGroup.all_cons
 
-	# For testing/debugging purposes
-	if not SingleCons is None:
-		constraints = [SingleCons]
-	else:
-		constraints = ConsGroup.all_cons
+    # Step A: Collect all work items (flattening all constraint evaluations across sets)
+    all_work_items = []
+    for c in constraints:
+        set_index_gen = c.get_set_index()
+        for position in range(c.positions['index_start'], c.positions['index_end'] + 1):
+            set_index = next(set_index_gen)
+            all_work_items.append((c, position, set_index))
 
-	for c in constraints:
+    if not all_work_items:
+        return None
 
-		tc0 = time()
-#        set_index_gen = (c.get_set_index(p) for p in range(c.positions['index_start'], c.positions['index_end']+1))
-		set_index_gen = c.get_set_index()
-		for position in range(c.positions['index_start'], c.positions['index_end']+1):
+    # Step B: Divide work into chunks for multiprocessing
+    total_items = len(all_work_items)
+    chunk_size = math.ceil(total_items / num_processes)
+    
+    temp_dir = tempfile.mkdtemp(dir=ConsGroup.output_path)
+    tasks = []
+    for chunk_id, i in enumerate(range(0, total_items, chunk_size)):
+        chunk = all_work_items[i:i + chunk_size]
+        tasks.append((chunk_id, chunk, shadow, temp_dir))
 
-			# Get the list of set values making the index of the constraint at that position.
-			set_index = next(set_index_gen)
+    # Step C: Process chunks across parallel CPU workers
+    with mp.Pool(processes=num_processes) as pool:
+        results = pool.map(_write_constraint_chunk, tasks)
 
-			# rule
-			cons_data = c.rule(*set_index)
+    # Step D: Merge temporary chunk files into the final constraints.txt
+    constraints_filename = os.path.join(ConsGroup.output_path, "constraints_para.txt")
+    shadow_filename = os.path.join(ConsGroup.output_path, "constraints_detailed_para.txt") if shadow else None
 
-			# If the constraint rule returns None, skip the constraint.
-			if not cons_data is None:
+    with open(constraints_filename, "w") as f_out:
+        f_out.write("\ns.t.\n\n")
+        for temp_lp_path, _, local_vars in results:
+            VarsGroup.relevant_vars.update(local_vars)
+            with open(temp_lp_path, "r") as f_in:
+                f_out.write(f_in.read())
+            os.remove(temp_lp_path)
 
-				constraints_file.write("c_{}_c{}_:\n".format("e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l"),
-															position))
+    if shadow:
+        with open(shadow_filename, "w") as f_shadow_out:
+            f_shadow_out.write("c.tinyomo,c.name,index\n")
+            for _, temp_shadow_path, _ in results:
+                if temp_shadow_path and os.path.exists(temp_shadow_path):
+                    with open(temp_shadow_path, "r") as f_shadow_in:
+                        f_shadow_out.write(f_shadow_in.read())
+                    os.remove(temp_shadow_path)
 
-				# For retrieving shadow prices
-				if shadow:
-					shadow_file.write("c_{}_c{}_,{},{}\n".format("e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l"),
-										position, c.name, ';'.join([str(s) for s in set_index])))
+    os.rmdir(temp_dir)
+    
+    tc1 = time()
+    print(f'Finished writing all constraints in {int(tc1 - tc0)} s across {num_processes} processes.')
+    return None
+
+# def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False):
+# 	'''
+# 	Writes the constraints of the model.
+
+# 	Arguments:
+# 		ConsGroup: Constraints object
+# 			Instance of the Constraints class
+# 		VarsGroup: Variables object
+# 			Instance of the Variables class
+# 		SingleCons [optional]: Constraint Object
+# 			Instance of a single Constraint object.
+# 			Can be used for testing/debugging to write out only one constraint.
+# 	'''
+# 	print('Writing constraints of the LP problem...')
+# 	constraints_filename = os.path.join(ConsGroup.output_path, "constraints_para.txt")
+# 	constraints_file = open(constraints_filename,"w")
+# 	constraints_file.write("\ns.t.\n\n")
+
+# 	# For retrieving shadow prices
+# 	if shadow:
+# 		shadow_filename = os.path.join(ConsGroup.output_path, "constraints_detailed_para.txt")
+# 		shadow_file = open(shadow_filename,"w")
+# 		shadow_file.write("c.tinyomo,c.name,index\n")
+
+# 	# For testing/debugging purposes
+# 	if not SingleCons is None:
+# 		constraints = [SingleCons]
+# 	else:
+# 		constraints = ConsGroup.all_cons
+
+# 	for c in constraints:
+
+# 		tc0 = time()
+# #        set_index_gen = (c.get_set_index(p) for p in range(c.positions['index_start'], c.positions['index_end']+1))
+# 		set_index_gen = c.get_set_index()
+# 		for position in range(c.positions['index_start'], c.positions['index_end']+1):
+
+# 			# Get the list of set values making the index of the constraint at that position.
+# 			set_index = next(set_index_gen)
+
+# 			# rule
+# 			cons_data = c.rule(*set_index)
+
+# 			# If the constraint rule returns None, skip the constraint.
+# 			if not cons_data is None:
+
+# 				constraints_file.write("c_{}_c{}_:\n".format("e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l"),
+# 															position))
+
+# 				# For retrieving shadow prices
+# 				if shadow:
+# 					shadow_file.write("c_{}_c{}_,{},{}\n".format("e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l"),
+# 										position, c.name, ';'.join([str(s) for s in set_index])))
 
 
-				for pair in cons_data['lhs']:
-					coeff = pair[0]
-					var_index = pair[1]
-					# var_index is either a single variable index label or a list of
-					# variable index labels (returned by .get_index_label)
-					if isinstance(var_index, list):
-						# coeff is either a single number or a list of numbers
-						# (the same length as the var_index list)
-						# Add the variable indices to the set of relevant variables
-						VarsGroup.relevant_vars.update(var_index)
-						if isinstance (coeff, list):
-							for i in range(0,len(coeff)):
-								constraints_file.write("{}{} x{}\n".format("+" if coeff[i] >= 0
-																		   else "",
-																		   coeff[i],
-																		   var_index[i]))
-						else:
-							# If coeff is a single number, use the same coeff for each variable.
-							for single_var_index in var_index:
-								constraints_file.write("{}{} x{}\n".format("+" if coeff >= 0
-																		   else "",
-																		   coeff,
-																		   single_var_index))
-					else:
-						# When var_index is a single index label, coeff should also be a
-						# single number
-						# Add the variable indices to the set of relevant variables
-						VarsGroup.relevant_vars.add(var_index)
-						constraints_file.write("{}{} x{}\n".format("+" if coeff >= 0
-																   else "",
-																   coeff,
-																   var_index))
+# 				for pair in cons_data['lhs']:
+# 					coeff = pair[0]
+# 					var_index = pair[1]
+# 					# var_index is either a single variable index label or a list of
+# 					# variable index labels (returned by .get_index_label)
+# 					if isinstance(var_index, list):
+# 						# coeff is either a single number or a list of numbers
+# 						# (the same length as the var_index list)
+# 						# Add the variable indices to the set of relevant variables
+# 						VarsGroup.relevant_vars.update(var_index)
+# 						if isinstance (coeff, list):
+# 							for i in range(0,len(coeff)):
+# 								constraints_file.write("{}{} x{}\n".format("+" if coeff[i] >= 0
+# 																		   else "",
+# 																		   coeff[i],
+# 																		   var_index[i]))
+# 						else:
+# 							# If coeff is a single number, use the same coeff for each variable.
+# 							for single_var_index in var_index:
+# 								constraints_file.write("{}{} x{}\n".format("+" if coeff >= 0
+# 																		   else "",
+# 																		   coeff,
+# 																		   single_var_index))
+# 					else:
+# 						# When var_index is a single index label, coeff should also be a
+# 						# single number
+# 						# Add the variable indices to the set of relevant variables
+# 						VarsGroup.relevant_vars.add(var_index)
+# 						constraints_file.write("{}{} x{}\n".format("+" if coeff >= 0
+# 																   else "",
+# 																   coeff,
+# 																   var_index))
 
-				constraints_file.write("{} {}\n\n".format("=" if cons_data['sense'] == "=="
-														  else cons_data['sense'],
-														  cons_data['rhs']))
-		tc1 = time()
-		print('     ' + c.name + ': ' + str(int(tc1-tc0)) + ' s')
+# 				constraints_file.write("{} {}\n\n".format("=" if cons_data['sense'] == "=="
+# 														  else cons_data['sense'],
+# 														  cons_data['rhs']))
+# 		tc1 = time()
+# 		print('     ' + c.name + ': ' + str(int(tc1-tc0)) + ' s')
 
-	constraints_file.close()
-	if shadow:
-		shadow_file.close()
+# 	constraints_file.close()
+# 	if shadow:
+# 		shadow_file.close()
 
-	return None
+# 	return None
 
 def write_bounds(VarsGroup):
 	'''
@@ -1086,7 +1208,7 @@ def write_bounds(VarsGroup):
 			Instance of the Vars class
 	'''
 	print('Writing variable bounds of the LP problem...')
-	bounds_filename = os.path.join(VarsGroup.output_path, "bounds.txt")
+	bounds_filename = os.path.join(VarsGroup.output_path, "bounds_para.txt")
 	bounds_file = open(bounds_filename,"w")
 	bounds_file.write("c_e_ONE_VAR_CONSTANT: \nONE_VAR_CONSTANT = 1.0\n\nbounds\n")
 
@@ -1111,10 +1233,10 @@ def write_bounds(VarsGroup):
 def write_lp(output_path, keep_files=False):
 	'''
 	'''
-	objective_filename = os.path.join(output_path, "objective.txt")
-	constraints_filename = os.path.join(output_path, "constraints.txt")
-	bounds_filename = os.path.join(output_path, "bounds.txt")
-	lp_filename = os.path.join(output_path, "problem.lp")
+	objective_filename = os.path.join(output_path, "objective_para.txt")
+	constraints_filename = os.path.join(output_path, "constraints_para.txt")
+	bounds_filename = os.path.join(output_path, "bounds_para.txt")
+	lp_filename = os.path.join(output_path, "problem_para.lp")
 
 	os.system("cat {} {} {} > {}".format(objective_filename,
 										 constraints_filename,
