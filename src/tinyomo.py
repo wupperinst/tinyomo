@@ -407,8 +407,9 @@ class Param(object):
 			The name of the Param.
 		sets: list
 			The sets indexing the parameter.
-		data: pandas DataFrame
-			Data from the input csv file.
+		data: dict
+			Data from the input csv file (only the rows whose index values are in the sets),
+			as {index: {'VALUE': value}}; index is a tuple, or a single value for one set.
 
 	Public class method:
 		get_value(self, *arg)
@@ -454,6 +455,7 @@ class Param(object):
 		if csv_path is None:
 			print('No input file ' + ParamName + '.csv for Param ' + ParamName + '. Using default values.')
 			self.data = {}
+			self._values = {}
 			return
 		try:
 			self.data = pd.read_csv(csv_path)
@@ -482,6 +484,8 @@ class Param(object):
 			self.data.drop_duplicates(subset=cols, keep='first', inplace=True) # Drop possible duplicates based on the columns for the multiindex
 			self.data = self.data.set_index(cols) # Set all columns but VALUE as the multiindex
 			self.data = self.data.to_dict('index') # Convert the DataFrame to a dictionary with orient='index'
+			# Flat lookup table index -> value for get_value(), which is called hundreds of millions of times
+			self._values = {k: v['VALUE'] for k, v in self.data.items()}
 
 		except Exception as e:
 			# Any other error (unreadable file, wrong columns, a bug in the loading code, ...) must stop the
@@ -498,16 +502,7 @@ class Param(object):
 			*arg: Set objects
 				Arbitrary number of Set object instances defining the index of the parameter.
 		'''
-		if len(arg)==1:
-			try:
-				return self.data[arg[0]]['VALUE']
-			except KeyError:
-				return self.default
-		else:
-			try:
-				return self.data[arg]['VALUE']
-			except KeyError:
-				return self.default
+		return self._values.get(arg[0] if len(arg) == 1 else arg, self.default)
 
 	def get_value_v1(self, *arg):
 		'''
