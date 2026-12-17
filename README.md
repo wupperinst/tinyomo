@@ -33,6 +33,18 @@ In the end our own anecdotal benchmark on a real model built using ITOM (see Exa
 # Installation
 The entire module is contained in one file: 'src/tinyomo.py'. Simply add this file to your project and use the tinyomo classes to define the sets, parameters, variables, constraints, and objective of your LP problem.
 
+# Writing fast models
+Most of the build time of a large model goes into the constraint rules, which tinyomo calls once per position of each constraint's index space. A few things keep them fast:
+
+* Iterate over `a_set.values` (a plain Python list) instead of `a_set.data.VALUE` (a pandas column, read element by element).
+* Compute lists that only depend on part of the index (e.g. the modes of a technology) once and cache them, instead of in every call of the rule.
+* If a rule returns `None` for almost all positions, pass `sparse=` to `Constraint`: a function that returns, in ascending order, the index tuples (position of the value in each set) for which the rule can return a constraint. `write_constraints()` then only calls the rule there. The function must list a superset of these tuples: a missing tuple silently drops a constraint.
+
+Input errors stop the build: only a missing csv file falls back to the default values of a `Param` (or leaves a `Set` out); a file whose name differs only in upper/lower case, an unreadable file or wrong columns raise an error.
+
+# Tests
+`python -m unittest discover -s tests` (needs pandas and numpy).
+
 # Examples
 The [ITOM framework](https://github.com/wupperinst/itom) (Industry Transformation Optimisation Model) was originally built with Pyomo and later duplicated with tinyomo.
 It provides a good comparison point of the two syntaxes.
