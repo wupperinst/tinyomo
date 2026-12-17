@@ -124,6 +124,36 @@ def _prepare_df_structure(set_structure, exchange=False):
 
 	return df_param
 
+def _input_csv_path(input_path, name, kind):
+	'''
+	Path of the csv input file of a Set or Param, or None if there is no such file.
+
+	A file whose name only differs in upper/lower case (e.g. demand.csv for the
+	Param Demand) is an error: on Linux it would not be found, on Windows and macOS
+	it would, so the same input folder would give different models depending on the
+	operating system.
+
+	Arguments:
+		input_path: string
+			Folder containing the csv input files.
+		name: string
+			Name of the Set or Param (= name of the csv file without extension).
+		kind: string
+			'Set' or 'Param', only used in the error message.
+	'''
+	file_name = name + '.csv'
+	path = os.path.join(input_path, file_name)
+	if os.path.isfile(path):
+		return path
+	if not os.path.isdir(input_path):
+		raise FileNotFoundError('Input folder {} of {} {} not found.'.format(input_path, kind, name))
+	same_but_case = [f for f in os.listdir(input_path) if f.lower() == file_name.lower()]
+	if same_but_case:
+		raise FileNotFoundError('{} {}: the input file is named {} instead of {} (file names are '
+								'case-sensitive) in {}.'.format(kind, name, same_but_case[0], file_name, input_path))
+	return None
+
+
 ###############################################################################
 
 # OSeMOSYS Sets
@@ -209,8 +239,13 @@ class Set(object):
 		if self.name=='PRODUCT_1' or self.name=='PRODUCT_2':
 			SetName = 'PRODUCT'
 
+		# A missing file leaves the Set without data (as before); a wrongly cased file name raises an error.
+		csv_path = _input_csv_path(InputPath, SetName, 'Set')
+		if csv_path is None:
+			print('Could not get the data to create Set ' + SetName + ' (no file ' + SetName + '.csv).')
+			return
 		try:
-			self.data = pd.read_csv(os.path.join(InputPath, SetName + '.csv'))
+			self.data = pd.read_csv(csv_path)
 			self.data.drop_duplicates(inplace=True) # Make sure the csv input file does not introduce duplicates
 			self.data.reset_index(drop=True, inplace=True) # If duplicates were removed, need to reset the index for it to be continuous
 			# Make sure that the last column (with the data) is 'VALUE'
@@ -234,8 +269,10 @@ class Set(object):
 #            self.pos.loc[:,'pos'] = self.pos.index
 #            self.pos.set_index('VALUE', inplace=True)
 
-		except:
-			print('Could not get the data to create Set ' + SetName + '.')
+		except Exception as e:
+			# Any other error (unreadable file, wrong structure, ...) must stop the run: a Set with
+			# missing data would silently give a different model.
+			raise RuntimeError('Could not create Set {} from {}: {}'.format(self.name, csv_path, e)) from e
 
 
 	# Methods
@@ -342,8 +379,15 @@ class Param(object):
 		## 3) Drop the NaNs (while keeping the index), the NaNs will be replaced with default values at get_value()
 		## old: 3) Fill the NaNs with the default value for the parameter
 		df_structure = _prepare_df_structure(arg, exchange=exchange)
+		# Without an input file the Param uses its default value everywhere. A wrongly cased file name
+		# raises an error in _input_csv_path().
+		csv_path = _input_csv_path(InputPath, ParamName, 'Param')
+		if csv_path is None:
+			print('No input file ' + ParamName + '.csv for Param ' + ParamName + '. Using default values.')
+			self.data = {}
+			return
 		try:
-			self.data = pd.read_csv(os.path.join(InputPath, ParamName + '.csv'))
+			self.data = pd.read_csv(csv_path)
 			self.data.drop_duplicates(inplace=True) # Make sure the csv input file does not introduce duplicates
 			if exchange: # if Exchange Param, the first two columns are LOCATION and LOCATION.1 after read_csv
 				self.data.rename(columns={self.data.columns[0]:'LOCATION_1', self.data.columns[1]:'LOCATION_2'}, inplace=True)
@@ -367,12 +411,10 @@ class Param(object):
 			self.data = self.data.set_index(cols) # Set all columns but VALUE as the multiindex
 			self.data = self.data.to_dict('index') # Convert the DataFrame to a dictionary with orient='index'
 
-		except:
-			print('Could not get correct input data to create Param ' + ParamName + '.'
-				  + ' Using default values.')
-			#self.data = df_structure
-			#self.data.loc[:, 'VALUE'] = default
-			self.data = {}
+		except Exception as e:
+			# Any other error (unreadable file, wrong columns, a bug in the loading code, ...) must stop the
+			# run: using the default values instead would silently give a different model.
+			raise RuntimeError('Could not create Param {} from {}: {}'.format(ParamName, csv_path, e)) from e
 
 	# Methods
 	def get_value(self, *arg):
