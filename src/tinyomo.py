@@ -1111,10 +1111,11 @@ def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False):
 	else:
 		constraints = ConsGroup.all_cons
 
+	relevant_update = VarsGroup.relevant_vars.update
+	relevant_add = VarsGroup.relevant_vars.add
 	for c in constraints:
 
 		tc0 = time()
-#        set_index_gen = (c.get_set_index(p) for p in range(c.positions['index_start'], c.positions['index_end']+1))
 		if c.sparse is None:
 			# All positions of the index space, with the list of set values making the index of the constraint at that position.
 			positions_gen = zip(range(c.positions['index_start'], c.positions['index_end']+1), c.get_set_index())
@@ -1127,53 +1128,43 @@ def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False):
 			cons_data = c.rule(*set_index)
 
 			# If the constraint rule returns None, skip the constraint.
-			if not cons_data is None:
+			if cons_data is None:
+				continue
 
-				constraints_file.write("c_{}_c{}_:\n".format("e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l"),
-															position))
+			sense = cons_data['sense']
+			row_name = "c_{}_c{}_".format("e" if sense == "==" else ("u" if sense == "<=" else "l"), position)
 
-				# For retrieving shadow prices
-				if shadow:
-					shadow_file.write("c_{}_c{}_,{},{}\n".format("e" if cons_data['sense'] == "==" else ("u" if cons_data['sense'] == "<=" else "l"),
-										position, c.name, ';'.join([str(s) for s in set_index])))
+			# For retrieving shadow prices
+			if shadow:
+				shadow_file.write("{},{},{}\n".format(row_name, c.name, ';'.join([str(s) for s in set_index])))
 
-
-				for pair in cons_data['lhs']:
-					coeff = pair[0]
-					var_index = pair[1]
-					# var_index is either a single variable index label or a list of
-					# variable index labels (returned by .get_index_label)
-					if isinstance(var_index, list):
-						# coeff is either a single number or a list of numbers
-						# (the same length as the var_index list)
-						# Add the variable indices to the set of relevant variables
-						VarsGroup.relevant_vars.update(var_index)
-						if isinstance (coeff, list):
-							for i in range(0,len(coeff)):
-								constraints_file.write("{}{} x{}\n".format("+" if coeff[i] >= 0
-																		   else "",
-																		   coeff[i],
-																		   var_index[i]))
-						else:
-							# If coeff is a single number, use the same coeff for each variable.
-							for single_var_index in var_index:
-								constraints_file.write("{}{} x{}\n".format("+" if coeff >= 0
-																		   else "",
-																		   coeff,
-																		   single_var_index))
+			# The text of the constraint is collected in a list and written at once
+			lines = [row_name + ":\n"]
+			append = lines.append
+			for coeff, var_index in cons_data['lhs']:
+				# var_index is either a single variable index label or a list of
+				# variable index labels (returned by .get_index_label)
+				if isinstance(var_index, list):
+					# Add the variable indices to the set of relevant variables
+					relevant_update(var_index)
+					# coeff is either a list of numbers (the same length as the var_index
+					# list) or a single number used for each variable
+					if isinstance(coeff, list):
+						if len(coeff) != len(var_index):
+							raise ValueError('Constraint {} at position {}: {} coefficients for {} variables.'.format(
+								c.name, position, len(coeff), len(var_index)))
+						for cf, v in zip(coeff, var_index):
+							append("{}{} x{}\n".format("+" if cf >= 0 else "", cf, v))
 					else:
-						# When var_index is a single index label, coeff should also be a
-						# single number
-						# Add the variable indices to the set of relevant variables
-						VarsGroup.relevant_vars.add(var_index)
-						constraints_file.write("{}{} x{}\n".format("+" if coeff >= 0
-																   else "",
-																   coeff,
-																   var_index))
-
-				constraints_file.write("{} {}\n\n".format("=" if cons_data['sense'] == "=="
-														  else cons_data['sense'],
-														  cons_data['rhs']))
+						prefix = "{}{} x".format("+" if coeff >= 0 else "", coeff)
+						for v in var_index:
+							append("{}{}\n".format(prefix, v))
+				else:
+					# When var_index is a single index label, coeff should also be a single number
+					relevant_add(var_index)
+					append("{}{} x{}\n".format("+" if coeff >= 0 else "", coeff, var_index))
+			append("{} {}\n\n".format("=" if sense == "==" else sense, cons_data['rhs']))
+			constraints_file.write(''.join(lines))
 		tc1 = time()
 		print('     ' + c.name + ': ' + str(int(tc1-tc0)) + ' s')
 
