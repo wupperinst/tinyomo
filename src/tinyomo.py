@@ -1331,31 +1331,34 @@ def write_variables(VarsGroup):
 
 	sorted_relevant = sorted(VarsGroup.relevant_vars)
 	for v in VarsGroup.all_vars:
-		# TODO here is an Exception needed for the Variable ModelPeriodCost that has no Sets and the _prepare_df_structure_ crashes
-
 		len_sets = [s.len for s in v.sets]
 		nb_sets = len(len_sets)
-		cum_len_sets = [math.prod(len_sets[i:]) for i in range(0,len(len_sets))]
+		# Position of a variable in its index space = sum(index_in_set_i * stride_i)
+		strides = [math.prod(len_sets[i+1:]) for i in range(nb_sets)]
+		# Labels of the set values, computed once per set instead of once per variable:
+		# _ labels of the form EU27, cracker, naphtha, 2020 (joined with ';')
+		# _ the same with '-' and ' ' replaced by '_' to replicate the pyomo variable name format (joined with
+		#   '_'; the separator contains neither character, so the replacement can be done per label)
+		labels = [[str(s.datadict[k]['VALUE']) for k in range(s.len)] for s in v.sets]
+		labels_pyomo = [[label.replace('-', '_').replace(' ', '_') for label in set_labels] for set_labels in labels]
+		start = v.positions['index_start']
+		name = v.name
 
-		# Write only variables that are actually used in constraints (i.e. relevant variables)
-		relevant_positions = _relevant_positions(sorted_relevant, v.positions['index_start'], v.positions['index_end'])
-		for position in relevant_positions:
-			index_label = position - v.positions['index_start']
+		# Write only variables that are actually used in constraints (i.e. relevant variables).
+		# Lines are written in chunks: one write per line is slow, one write per variable needs much memory.
+		lines = []
+		for position in _relevant_positions(sorted_relevant, start, v.positions['index_end']):
+			index_label = position - start
 			# set_index of the form [0,0,0,0] then [0,0,0,1] etc.
-			set_index = [(index_label//cum_len_sets[i+1])%len_sets[i]
-							if i<nb_sets-1 else index_label%len_sets[i]
-							for i in range(0,nb_sets)]
-			# To replicate pyomo variable name format:
-			# # String all index labels with '_' as separator
-			# # Remove remaining "-" (e.g. in technology names) and replace with '_' too
-			# # Remove remaining " " (e.g. in technology names) and replace with '_' too
-			# set_index_lables of the form [EU27,cracker,naphtha,2020] then [EU27,cracker,naphtha,2030] etc.
-			set_index_labels = [str(v.sets[i].datadict[set_index[i]]['VALUE']) for i in range(0,nb_sets)]
-			var_name_pyomo = '_'.join('_'.join(set_index_labels).split('-'))
-			var_name_pyomo = '_'.join(var_name_pyomo.split(' '))
-			vars_file.write("{},x{},{},{},{}({})\n".format(position, position, v.name,
-														';'.join(set_index_labels),
-														v.name, var_name_pyomo))
+			set_index = [(index_label // strides[i]) % len_sets[i] for i in range(nb_sets)]
+			lines.append("{},x{},{},{},{}({})\n".format(position, position, name,
+													   ';'.join([labels[i][set_index[i]] for i in range(nb_sets)]),
+													   name,
+													   '_'.join([labels_pyomo[i][set_index[i]] for i in range(nb_sets)])))
+			if len(lines) >= 100000:
+				vars_file.write(''.join(lines))
+				lines = []
+		vars_file.write(''.join(lines))
 	vars_file.close()
 	return None
 
