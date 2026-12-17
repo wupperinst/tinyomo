@@ -207,5 +207,21 @@ class TestLPFiles(unittest.TestCase):
 					to.write_constraints(constraints, variables)
 
 
+class TestVarIndexLabel(InputFolder):
+
+	def test_labels(self):
+		sets, region, year = self.sets()
+		variables = to.Vars(OutputPath=self.path, SetsGroup=sets)
+		to.Var(region, domain=to.Reals, VarName='First', VarsGroup=variables)
+		x = to.Var(region, year, region, domain=to.Reals, VarName='X', VarsGroup=variables)
+		# First takes positions 1-2, X 3-10, with the last set varying fastest
+		self.assertEqual(x.get_index_label('A', 2020, 'A'), 3)
+		self.assertEqual(x.get_index_label('A', 2020, 'B'), 4)
+		self.assertEqual(x.get_index_label('A', 2030, 'A'), 5)
+		self.assertEqual(x.get_index_label('B', 2030, 'B'), 10)
+		with self.assertRaises(TypeError):
+			x.get_index_label('A', 2020)
+
+
 if __name__ == '__main__':
 	unittest.main()

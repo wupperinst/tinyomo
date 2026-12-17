@@ -676,6 +676,12 @@ class Var(object):
 			self.sets[0] = VarsGroup.sets_group.all_sets['LOCATION_1']
 			self.sets[1] = VarsGroup.sets_group.all_sets['LOCATION_2']
 		self.set_len = {s.name:len(s.data) for s in self.sets}
+		# For get_index_label(): the position of each value in each set, and the stride of each set
+		# (product of the lengths of the sets after it), both by position of the set in the index (a set
+		# may index a variable twice, e.g. LOCATION_1 and LOCATION_2 for Transport)
+		lengths = [len(s.data) for s in self.sets]
+		self._index_lookup = list(zip([s.pos for s in self.sets],
+									  [math.prod(lengths[i+1:]) for i in range(len(lengths))]))
 		self.exchange = exchange
 		# Get the variable's bounds
 		domain = domain()
@@ -720,24 +726,12 @@ class Var(object):
 			*arg: Set objects
 				Arbitrary number of Set object instances defining the index of the variable.
 		'''
-#        set_len = {s.name:len(s.data) for s in self.sets}
-		set_len = self.set_len
-		# This list comprehension was taking too long according to the profiler,
-		# therefore we introduced the .pos attribute to the Set object.
-#        set_pos = [self.sets[i].data.index[self.sets[i].data['VALUE']==arg[i]][0] for i in range(0, len(arg))]
-		set_pos = {self.sets[i].name:self.sets[i].pos[arg[i]] for i in range(0, len(arg))}
-#        set_pos = [self.sets[i].pos.loc[arg[i], 'pos'] for i in range(0, len(arg))]
-#        set_pos = dict(zip([s.name for s in self.sets], set_pos))
-
-		index_label = 0
-		if len(self.sets) == 1:
-			index_label = set_pos[self.sets[0].name]
-		else:
-			for i in range(0, len(self.sets)-1):
-				index_label += set_pos[self.sets[i].name] * reduce(lambda x, y: x*y, [set_len[s.name] for s in self.sets[i+1:]])
-			index_label += set_pos[self.sets[len(self.sets)-1].name]
-
-		return index_label + self.positions['index_start']
+		if len(arg) != len(self._index_lookup):
+			raise TypeError('Var {} has {} sets, got {} index values: {}'.format(self.name, len(self._index_lookup), len(arg), arg))
+		label = self.positions['index_start']
+		for (pos, stride), a in zip(self._index_lookup, arg):
+			label += pos[a] * stride
+		return label
 
 # Previous code using numpy.split. Profiling showed that much time was spent in
 # numpy.array. The code above is more efficient.
