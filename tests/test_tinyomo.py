@@ -88,6 +88,12 @@ class TestLoaderErrors(InputFolder):
 			to.Set(SetName='TECHNOLOGY', SetsGroup=sets)
 		self.assertNotIn('TECHNOLOGY', sets.all_sets)
 
+	def test_set_values(self):
+		sets, region, year = self.sets()
+		self.assertEqual(year.values, [2020, 2030])
+		self.assertEqual(year.values, list(year.data.VALUE))
+		self.assertIs(type(year.values[0]), int)
+
 
 class TestParamLoader(InputFolder):
 	'''_rows_in_sets() must give the same rows, columns, order and dtypes as merging the input data into

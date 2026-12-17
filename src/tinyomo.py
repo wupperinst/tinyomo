@@ -271,6 +271,8 @@ class Set(object):
 			The name of the Set.
 		data: pandas DataFrame
 			Data from the input csv file.
+		values: list
+			The set values in the order of the set (same as data.VALUE, but faster to iterate).
 
 	Public class method:
 		get_index(self, val)
@@ -320,6 +322,9 @@ class Set(object):
 			self.data.rename(columns={self.data.columns[-1:][0]:'VALUE'}, inplace=True)
 			# Save the dataframe as dict for faster lookups in get_set_index() method of Constraint Class
 			self.datadict = self.data.to_dict('index')
+			# The set values as a plain list, in the order of the set. Iterating over it is much faster than
+			# over the pandas column self.data.VALUE, which matters in constraint rules.
+			self.values = self.data['VALUE'].tolist()
 			# Update SetsGroup
 			SetsGroup.all_sets[self.name] = self
 			#SetsGroup.all_sets.append(self)
