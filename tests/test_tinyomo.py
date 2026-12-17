@@ -89,5 +89,37 @@ class TestLoaderErrors(InputFolder):
 		self.assertNotIn('TECHNOLOGY', sets.all_sets)
 
 
+class TestParamLoader(InputFolder):
+	'''_rows_in_sets() must give the same rows, columns, order and dtypes as merging the input data into
+	the structure of all index combinations (_prepare_df_structure), which it replaces.'''
+
+	def check_same_as_merge(self, csv_text, default=0):
+		write_csv(self.path, 'P', csv_text)
+		sets, region, year = self.sets()
+		data = to.pd.read_csv(os.path.join(self.path, 'P.csv')).drop_duplicates()
+		columns, index_sets = to._param_index_columns((region, year))
+		merged = to._prepare_df_structure((region, year)).merge(data, how='left').dropna()
+		fast = to._rows_in_sets(data, columns, index_sets).dropna()
+		# The structure's index columns have dtype object (same values); the value column must match exactly.
+		to.pd.testing.assert_frame_equal(fast.reset_index(drop=True), merged.reset_index(drop=True), check_dtype=False)
+		self.assertEqual(fast['P'].dtype, merged['P'].dtype)
+		params = to.Params(InputPath=self.path, SetsGroup=sets)
+		param = to.Param(region, year, default=default, ParamName='P', ParamsGroup=params)
+		return param
+
+	def test_complete_data_in_other_order(self):
+		self.check_same_as_merge('REGION,YEAR,P\nB,2030,4\nA,2030,2\nB,2020,3\nA,2020,1\n')
+
+	def test_incomplete_integer_data_becomes_float(self):
+		param = self.check_same_as_merge('REGION,YEAR,P\nB,2030,4\nA,2020,1\n')
+		self.assertEqual(param.get_value('B', 2030), 4)
+		self.assertEqual(param.get_value('A', 2030), 0)
+
+	def test_values_outside_the_sets_and_duplicates(self):
+		param = self.check_same_as_merge('REGION,YEAR,P\nC,2020,9\nA,2040,8\nA,2020,1\nA,2020,5\nA,2020,1\n')
+		self.assertEqual(param.get_value('A', 2020), 1)  # first row of an index wins
+		self.assertEqual(param.get_value('C', 2020), 0)
+
+
 if __name__ == '__main__':
 	unittest.main()
