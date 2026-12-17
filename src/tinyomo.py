@@ -788,6 +788,15 @@ class Constraint(object):
 			Instance of the Constraints class.
 		ConsName: string
 			Name of the Constraint.
+		sparse [optional]: function
+			Takes no argument and returns an iterable of index tuples (the position of
+			the value in each of the constraint's sets), in ascending order, that is a
+			SUPERSET of the positions for which the rule does not return None. If given,
+			write_constraints() only calls the rule for these positions instead of for
+			all positions of the index space. The rule remains the final judge, so a
+			too generous superset only costs time, but a position missing from it
+			would silently drop a constraint. The order must be the order of the
+			positions (lexicographic in the tuple), which the constraint names depend on.
 
 	Public class attributes:
 		type: string
@@ -807,8 +816,11 @@ class Constraint(object):
 		get_set_index(self)
 			This is a generator function that yields (one by one as a generator)
 			in order the lists of sets indexing the constraint.
+		get_sparse_set_index(self)
+			Same as get_set_index() but only for the positions given by the sparse
+			function. Yields (position, list of set values).
 	'''
-	def __init__(self, *arg, rule=None, ConsName='', ConsGroup=None, exchange=False):
+	def __init__(self, *arg, rule=None, ConsName='', ConsGroup=None, exchange=False, sparse=None):
 
 		# Verify that we got all we need to define a Constraint.
 		try:
@@ -828,6 +840,7 @@ class Constraint(object):
 			self.sets[0] = ConsGroup.sets_group.all_sets['LOCATION_1']
 			self.sets[1] = ConsGroup.sets_group.all_sets['LOCATION_2']
 		self.rule = rule
+		self.sparse = sparse
 		# Calculate the following data once in __init__ and then use it multiple
 		# times in get_set_index()
 		# product(length of sets listed AFTER this set in param_set_index)
@@ -862,6 +875,28 @@ class Constraint(object):
 			ConsGroup.all_cons.append(self)
 
 	# Methods
+	def get_sparse_set_index(self):
+		'''
+		This is a generator function that yields (position, list of set values) for
+		the index tuples given by the sparse function of the constraint, in the same
+		form and with the same position as the dense get_set_index() would.
+		The index tuples must come in ascending order.
+		'''
+		# position = index_start + sum(index_in_set_i * product(length of the sets after set i))
+		multipliers = self.stacked_index + [1]
+		index_start = self.positions['index_start']
+		index_end = self.positions['index_end']
+		set_values = [[s.datadict[k]['VALUE'] for k in range(s.len)] for s in self.sets]
+		nb_sets = len(self.sets)
+		last_position = index_start - 1
+		for idx in self.sparse():
+			position = index_start + sum([idx[i] * multipliers[i] for i in range(nb_sets)])
+			if not last_position < position <= index_end:
+				raise ValueError('Sparse positions of constraint {} are not ascending or out of range '
+								 '(index tuple {}, position {}, previous {}).'.format(self.name, idx, position, last_position))
+			last_position = position
+			yield position, [set_values[i][idx[i]] for i in range(nb_sets)]
+
 	def get_set_index(self):
 		'''
 		This is a generator function that yields (one by one as a generator)
@@ -1069,11 +1104,13 @@ def write_constraints(ConsGroup, VarsGroup, SingleCons=None, shadow=False):
 
 		tc0 = time()
 #        set_index_gen = (c.get_set_index(p) for p in range(c.positions['index_start'], c.positions['index_end']+1))
-		set_index_gen = c.get_set_index()
-		for position in range(c.positions['index_start'], c.positions['index_end']+1):
-
-			# Get the list of set values making the index of the constraint at that position.
-			set_index = next(set_index_gen)
+		if c.sparse is None:
+			# All positions of the index space, with the list of set values making the index of the constraint at that position.
+			positions_gen = zip(range(c.positions['index_start'], c.positions['index_end']+1), c.get_set_index())
+		else:
+			# Only the positions for which the rule can return something (see Constraint)
+			positions_gen = c.get_sparse_set_index()
+		for position, set_index in positions_gen:
 
 			# rule
 			cons_data = c.rule(*set_index)
